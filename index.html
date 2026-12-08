@@ -1,0 +1,377 @@
+
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+
+  <meta name="viewport"
+        content="width=device-width, initial-scale=1">
+
+  <title>Warehouse Barcode Scanner</title>
+
+  <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      padding: 20px;
+      font-family: Arial, sans-serif;
+      background: #f3f4f6;
+      text-align: center;
+    }
+
+    .container {
+      max-width: 480px;
+      margin: auto;
+    }
+
+    h2 {
+      margin-bottom: 6px;
+    }
+
+    .subtitle {
+      color: #666;
+      font-size: 14px;
+      margin-bottom: 20px;
+    }
+
+    #reader {
+      width: 100%;
+      background: white;
+      border-radius: 12px;
+      overflow: hidden;
+    }
+
+    .panel {
+      background: white;
+      padding: 18px;
+      margin-top: 18px;
+      border-radius: 12px;
+    }
+
+    #message {
+      font-size: 16px;
+      font-weight: bold;
+    }
+
+    #lastScan {
+      font-size: 24px;
+      font-weight: bold;
+      overflow-wrap: anywhere;
+      margin: 12px 0;
+    }
+
+    #rowInfo {
+      color: #16803c;
+      font-size: 14px;
+    }
+
+    button {
+      width: 100%;
+      padding: 15px;
+      margin-top: 12px;
+      border: none;
+      border-radius: 9px;
+      background: #171717;
+      color: white;
+      font-size: 17px;
+      cursor: pointer;
+    }
+
+    button:disabled {
+      opacity: .5;
+    }
+
+    .green {
+      color: #16803c;
+    }
+
+    .red {
+      color: #c62828;
+    }
+
+    .hint {
+      font-size: 12px;
+      color: #777;
+      line-height: 1.5;
+    }
+
+  </style>
+</head>
+
+<body>
+
+<div class="container">
+
+  <h2>Barcode Scanner</h2>
+
+  <div class="subtitle">
+    Scan product barcodes directly into Google Sheets
+  </div>
+
+  <div id="reader"></div>
+
+  <div class="panel">
+
+    <div id="message">
+      Camera not started
+    </div>
+
+    <div id="lastScan">
+      Waiting for barcode
+    </div>
+
+    <div id="rowInfo"></div>
+
+  </div>
+
+  <button id="startBtn" onclick="startScanner()">
+    Start Scanner
+  </button>
+
+  <button id="stopBtn" onclick="stopScanner()">
+    Stop Camera
+  </button>
+
+  <p class="hint">
+    Each barcode is saved automatically.
+    Remove the scanned product from the camera view
+    before scanning the same barcode again.
+  </p>
+
+</div>
+
+<script>
+
+  // PASTE YOUR DEPLOYED APPS SCRIPT URL HERE
+  const SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbz8RSYo1IjN8dgnmad3hDZFwvky7HoVGU2ahQJTMKGbfnkiC2MsXMzG495702FRqWvpyQ/exec';
+
+  let scanner = null;
+  let isScanning = false;
+  let isSaving = false;
+
+  let lastBarcode = '';
+  let missedFrames = 0;
+
+  const supportedFormats = [
+    Html5QrcodeSupportedFormats.CODE_128,
+    Html5QrcodeSupportedFormats.CODE_39,
+    Html5QrcodeSupportedFormats.CODE_93,
+    Html5QrcodeSupportedFormats.EAN_13,
+    Html5QrcodeSupportedFormats.EAN_8,
+    Html5QrcodeSupportedFormats.UPC_A,
+    Html5QrcodeSupportedFormats.UPC_E,
+    Html5QrcodeSupportedFormats.ITF,
+    Html5QrcodeSupportedFormats.CODABAR,
+    Html5QrcodeSupportedFormats.QR_CODE
+  ];
+
+  function showMessage(message, type = '') {
+
+    const element = document.getElementById('message');
+
+    element.textContent = message;
+    element.className = type;
+
+  }
+
+
+  // Start camera
+  async function startScanner() {
+
+    if (isScanning) return;
+
+    if (typeof Html5Qrcode === 'undefined') {
+      showMessage('Scanner library failed to load.', 'red');
+      return;
+    }
+
+    try {
+
+      scanner = new Html5Qrcode('reader', {
+        formatsToSupport: supportedFormats,
+        verbose: false
+      });
+
+      showMessage('Requesting camera permission...');
+
+      await scanner.start(
+        { facingMode: 'environment' },
+        {
+          fps: 12,
+          qrbox: {
+            width: 280,
+            height: 130
+          },
+          aspectRatio: 1.5
+        },
+        onScanSuccess,
+        onScanFailure
+      );
+
+      isScanning = true;
+
+      document.getElementById('startBtn').disabled = true;
+
+      showMessage('Camera active. Ready to scan.', 'green');
+
+    } catch (error) {
+
+      showMessage(
+        'Camera error: ' + error,
+        'red'
+      );
+
+    }
+
+  }
+
+
+  // Successful barcode detection
+  function onScanSuccess(decodedText) {
+
+    const barcode = String(decodedText).trim();
+
+    if (!barcode || isSaving) return;
+
+    missedFrames = 0;
+
+    // Prevent repeat scans until barcode leaves camera view
+    if (barcode === lastBarcode) return;
+
+    lastBarcode = barcode;
+
+    isSaving = true;
+
+    document.getElementById('lastScan').textContent = barcode;
+
+    document.getElementById('rowInfo').textContent = '';
+
+    showMessage('Saving barcode...', '');
+
+
+    // Send barcode to Google Apps Script
+    const callbackName =
+      'barcodeCallback_' + Date.now() + '_' +
+      Math.floor(Math.random() * 100000);
+
+    const script = document.createElement('script');
+
+    let finished = false;
+
+    const timeout = setTimeout(() => {
+
+      finish({
+        success: false,
+        error: 'Server response timed out. Check the sheet before retrying.'
+      });
+
+    }, 20000);
+
+
+    function finish(result) {
+
+      if (finished) return;
+
+      finished = true;
+
+      clearTimeout(timeout);
+
+      delete window[callbackName];
+
+      script.remove();
+
+      isSaving = false;
+
+      if (result.success) {
+
+        showMessage('Barcode saved successfully!', 'green');
+
+        document.getElementById('rowInfo').textContent =
+          'Google Sheet: Column A, Row ' + result.row;
+
+      } else {
+
+        showMessage(
+          'Save failed: ' + (result.error || 'Unknown error'),
+          'red'
+        );
+
+      }
+
+    }
+
+
+    window[callbackName] = finish;
+
+    script.onerror = function() {
+
+      finish({
+        success: false,
+        error: 'Unable to contact Google Sheets. Check connection.'
+      });
+
+    };
+
+
+    const url =
+      SCRIPT_URL +
+      '?barcode=' + encodeURIComponent(barcode) +
+      '&callback=' + encodeURIComponent(callbackName);
+
+    script.src = url;
+
+    document.body.appendChild(script);
+
+  }
+
+
+  // Detect when barcode leaves the camera view
+  function onScanFailure() {
+
+    if (!lastBarcode || isSaving) return;
+
+    missedFrames++;
+
+    // Require multiple missed frames before allowing another scan
+    if (missedFrames >= 8) {
+
+      lastBarcode = '';
+      missedFrames = 0;
+
+    }
+
+  }
+
+
+  // Stop camera
+  async function stopScanner() {
+
+    if (!scanner || !isScanning) return;
+
+    try {
+
+      await scanner.stop();
+
+      isScanning = false;
+
+      document.getElementById('startBtn').disabled = false;
+
+      showMessage('Camera stopped.');
+
+    } catch (error) {
+
+      showMessage('Unable to stop camera: ' + error, 'red');
+
+    }
+
+  }
+
+</script>
+
+</body>
+</html>
